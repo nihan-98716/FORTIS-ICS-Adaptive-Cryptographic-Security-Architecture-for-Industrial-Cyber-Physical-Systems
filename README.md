@@ -25,17 +25,11 @@
 ├── arduino_extracted/            # Arduino UNO / Edge node sketches
 ├── backend/                      # Python SCADA telemetry backend
 ├── frontend/                     # React + Vite SCADA monitoring dashboard
-├── paper_main/                   # 6-page IEEE Conference Paper (LaTeX, BibTeX, figures, README)
-├── journal_paper/                # Full single-column Journal Manuscripts (Elsevier elsarticle & IEEE TII)
-├── paper_supporting_files/       # Figure generation scripts & LaTeX audit utilities
-├── paper_main.zip                # Ready-to-upload IEEE Conference submission archive
-└── journal_paper.zip             # Ready-to-upload Journal submission archive
+├── paper/                        # EAI Endorsed Transactions on Security and Safety manuscript (LaTeX, BibTeX, figures)
 ```
 
 ---
 
-## Research Manuscripts
+## Research Manuscript
 
-- **IEEE Conference Paper ($\le 6$ pages):** [`paper_main/fortis_ics_ieee_conference_paper.tex`](paper_main/fortis_ics_ieee_conference_paper.tex)
-- **Full Journal Manuscript (Single-Column Elsevier `elsarticle`):** [`journal_paper/fortis_ics_journal_paper.tex`](journal_paper/fortis_ics_journal_paper.tex)
-- **Full Journal Manuscript (Single-Column IEEE Transactions Draft):** [`journal_paper/fortis_ics_journal_paper_ieeetran_singlecol.tex`](journal_paper/fortis_ics_journal_paper_ieeetran_singlecol.tex)
+- **EAI Endorsed Transactions on Security and Safety:** [`paper/fortis_ics_eai_sesa.tex`](paper/fortis_ics_eai_sesa.tex)

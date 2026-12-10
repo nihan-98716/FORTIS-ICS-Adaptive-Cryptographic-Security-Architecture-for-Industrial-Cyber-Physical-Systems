@@ -1,6 +1,8 @@
-\documentclass[preprint,12pt]{elsarticle}
+\documentclass[11pt,a4paper]{article}
 
-%% Essential math, algorithmic, and table packages
+%% EAI Endorsed Transactions on Security and Safety
+%% Compatible with standard pdfLaTeX and EAI icst.cls / eai.cls
+\usepackage[margin=22mm]{geometry}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{algorithmic}
 \usepackage{algorithm}
@@ -10,25 +12,22 @@
 \usepackage{booktabs}
 \usepackage{multirow}
 \usepackage{url}
-\usepackage{lineno}
-
-\journal{Microprocessors and Microsystems}
+\usepackage{cite}
+\usepackage{hyperref}
 
 \begin{document}
 
-\begin{frontmatter}
-
 \title{FORTIS-ICS: An In-Line Hardware Security Gatekeeper and Adaptive Cryptographic Protocol Architecture for Heterogeneous Industrial Cyber-Physical Systems}
 
-\author[inst1]{Kailash Kumar\corref{cor1}}
-\ead{kailashkumar@ch.amrita.edu}
-\author[inst1]{M Nihan Anoop}
-\ead{nihananoop2020@gmail.com}
-\author[inst1]{Faculty Advisor}
-\ead{advisor@ch.amrita.edu}
+\author{
+Kailash Kumar\textsuperscript{1,*}, M Nihan Anoop\textsuperscript{1}, Faculty Advisor\textsuperscript{1} \\
+\small\textsuperscript{1}Department of Computer and Communication Engineering, Amrita School of Engineering, Chennai, \\
+\small Amrita Vishwa Vidyapeetham, India \\
+\small *Corresponding author: \texttt{kailashkumar@ch.amrita.edu}
+}
 
-\cortext[cor1]{Corresponding author}
-\address[inst1]{Department of Computer and Communication Engineering, Amrita School of Engineering, Chennai, Amrita Vishwa Vidyapeetham, India}
+\date{}
+\maketitle
 
 \begin{abstract}
 Industrial cyber-physical systems (ICPS) increasingly integrate heterogeneous microcontrollers spanning diverse memory, compute, and power budgets. Conventional single-core edge deployments execute sensor acquisition, networking, and cryptographic routines on a single processor, meaning any application-layer software fault or buffer overflow directly compromises root cryptographic secrets and permits stealthy false data injection (FDI) or replay attacks. Additionally, static cryptographic configurations cannot adapt to dynamic plant threat conditions, either exhausting computational cycles during baseline operations or leaving endpoints vulnerable during active cyber attacks. Dedicated hardware security modules (HSMs), while robust in automotive and server settings, remain cost-prohibitive (\$15--\$25 per unit) and structurally infeasible for retrofitting legacy unauthenticated serial fieldbuses. 
@@ -36,22 +35,9 @@ Industrial cyber-physical systems (ICPS) increasingly integrate heterogeneous mi
 This paper introduces FORTIS-ICS, an embedded security architecture that establishes an autonomous, low-cost ($<\$2.80$ BOM addition) in-line hardware protocol gatekeeper and policy firewall. Positioned physically as a bump-in-the-wire between untrusted heterogeneous edge nodes (an Xtensa 32-bit ESP32 and an 8-bit AVR ATmega328P) and an ARM Cortex-M4F supervisory gateway (TI TM4C123GH6PM), the dedicated gatekeeper coprocessor (STM32F103C8T6, ARM Cortex-M3 at $72\,\text{MHz}$) enforces a deterministic 6-stage validation pipeline: frame syntax validation, constant-time HMAC-SHA256 authentication, hardware-backed monotonic sequence freshness checking via battery backup registers ($\mathtt{BKP\_DR}$), real-time multi-parameter threat quantification ($\Theta \in [0, 100]$), dynamic policy selection across four operating tiers ($P_1$ to $P_4$), and access authorization. Ephemeral session keys derive deterministically via SHA-256 across policies and epochs ($K_{enc} = \text{Truncate}_L(\text{SHA-256}(K_{master} \parallel \text{Policy} \parallel \text{Version}))$) conforming to NIST SP 800-57, while an Encrypt-then-MAC (EtM) composition eliminates Vaudenay-style padding oracle vulnerabilities by enforcing ciphertext authentication before gateway AES decryption. Rigorous empirical evaluation across 3,000 physical hardware transmissions (2,500 authentic, 300 FDI, 200 replay) confirms 100\% true-positive attack rejection with zero false authorizations, bounded end-to-end latency between $9.58\,\text{ms}$ and $10.37\,\text{ms}$, and a coprocessor memory footprint of $14.82\,\text{KB}$ Flash and $8.25\,\text{KB}$ SRAM.
 \end{abstract}
 
-\begin{highlights}
-\item In-line physical hardware gatekeeper architecture (Path A) enforcing edge-level Encrypt-then-MAC (EtM) security.
-\item Non-volatile anti-replay sequence verification utilizing battery-backed STM32 Backup Domain registers ($\mathtt{BKP\_DR1/DR2}$).
-\item Deterministic dynamic cryptographic tiering escalating between HMAC-only, AES-128-CBC, and dynamic key rotation.
-\item Hardware retrofit feasibility evaluated at \.60 unit cost, eliminating \--\ HSM cost premiums.
-\item Zero false alarm empirical validation across 3,000 physical injection trials with 100\% true positive detection.
-\end{highlights}
+\noindent\textbf{Keywords:} Industrial cyber-physical systems, hardware security gatekeeper, bump-in-the-wire firewall, adaptive cryptography, false data injection, replay resilience, Encrypt-then-MAC, microcontroller retrofit.
 
-\begin{keyword}
-Industrial cyber-physical systems \sep Hardware security gatekeeper \sep Bump-in-the-wire firewall \sep Adaptive cryptography \sep False data injection \sep Replay resilience \sep Encrypt-then-MAC \sep Microcontroller retrofit
-\end{keyword}
-
-\end{frontmatter}
-
-%% Optional line numbers for peer review
-% \linenumbers
+\vspace{1em}
 
 \section{Introduction}
 Industrial cyber-physical systems (ICPS) form the technological foundation of critical modern infrastructure, encompassing electrical generation and transmission grids, municipal water treatment facilities, chemical processing plants, and discrete manufacturing cells \cite{Atzori2010, Miorandi2012}. These environments are governed by strict real-time determinism, where sensor sampling, control-loop execution, and telemetry forwarding must execute within bounded latency deadlines \cite{Sridhar2012}. Traditionally, operational technology (OT) networks adhered to the Purdue Enterprise Reference Architecture, maintaining a strict air-gap between Level 0/1 field instrumentation (transducers, actuators, programmable logic controllers) and enterprise information technology (IT) networks \cite{NIST80082}. However, the rapid convergence of Industrial Internet of Things (IIoT) technologies and predictive analytics has connected historically isolated serial field networks directly to local edge gateways and cloud analytics platforms \cite{Sicari2015, Khan2023}.
@@ -580,9 +566,7 @@ This paper presented FORTIS-ICS, an embedded security architecture that establis
 \section*{Acknowledgment}
 The authors express their gratitude to the Department of Computer and Communication Engineering, Amrita School of Engineering, Chennai, Amrita Vishwa Vidyapeetham, India, for providing embedded systems laboratory infrastructure and instrumentation facilities.
 
-
-
-\bibliographystyle{elsarticle-num}
+\bibliographystyle{unsrt}
 \bibliography{references}
 
 \end{document}
