@@ -2,6 +2,7 @@
 #include "mbedtls/md.h"
 #include "mbedtls/aes.h"
 
+
 // ============================================================
 // ESP32 UART2 → BLUE PILL
 // ============================================================
@@ -31,7 +32,8 @@ HardwareSerial SecuritySerial(2);
 #define PACKET_INTERVAL 2000
 
 const char *HMAC_KEY = "BLUEPILL_SECRET_KEY_2026";
-const char *AES_MASTER_KEY = "CIPHER_M_AES_MASTER_2026";
+const char *AES_MASTER_KEY = "FORTIS_ICS_AES_MASTER_2026";
+
 
 // ============================================================
 // GLOBAL VARIABLES
@@ -45,6 +47,17 @@ String testThreatLevel = "LOW";
 
 unsigned long lastPacketTime = 0;
 
+bool replayTestPending = false;
+bool replayTestDone = false;
+
+String lastPacket;
+String lastHMAC;
+
+
+// ============================================================
+// CRYPTO POLICY
+// ============================================================
+
 enum CryptoPolicy
 {
     CRYPTO_LIGHTWEIGHT,
@@ -57,6 +70,11 @@ CryptoPolicy currentPolicy = CRYPTO_LIGHTWEIGHT;
 
 uint32_t keyVersion = 1;
 uint32_t packetsSinceRotation = 0;
+
+
+// ============================================================
+// PARSE POLICY
+// ============================================================
 
 CryptoPolicy parsePolicy(const String &response)
 {
@@ -74,6 +92,11 @@ CryptoPolicy parsePolicy(const String &response)
 
     return CRYPTO_PARANOID;
 }
+
+
+// ============================================================
+// POLICY TO STRING
+// ============================================================
 
 const char *policyToString(CryptoPolicy policy)
 {
@@ -96,6 +119,11 @@ const char *policyToString(CryptoPolicy policy)
     }
 }
 
+
+// ============================================================
+// POLICY TO ALGORITHM
+// ============================================================
+
 const char *policyToAlgorithm(CryptoPolicy policy)
 {
     switch (policy)
@@ -112,6 +140,11 @@ const char *policyToAlgorithm(CryptoPolicy policy)
             return "AES-256";
     }
 }
+
+
+// ============================================================
+// KEY ROTATION INTERVAL
+// ============================================================
 
 uint32_t getRotationInterval(CryptoPolicy policy)
 {
@@ -134,6 +167,13 @@ uint32_t getRotationInterval(CryptoPolicy policy)
     }
 }
 
+
+// ============================================================
+// DERIVE AES KEY
+// Deterministic Epoch-Based Key Derivation (NIST SP 800-57 / SP 800-131A)
+// Derives distinct ephemeral session keys per crypto policy and key version epoch.
+// ============================================================
+
 void deriveAESKey(
     CryptoPolicy policy,
     uint32_t version,
@@ -141,8 +181,6 @@ void deriveAESKey(
     size_t keyLength
 )
 {
-    uint8_t hash[32];
-
     char material[128];
 
     snprintf(
@@ -154,6 +192,8 @@ void deriveAESKey(
         (unsigned long)version
     );
 
+    uint8_t hash[32];
+
     const mbedtls_md_info_t *info =
         mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
 
@@ -161,7 +201,13 @@ void deriveAESKey(
 
     mbedtls_md_init(&ctx);
 
-    if (mbedtls_md_setup(&ctx, info, 0) != 0)
+    int ret = mbedtls_md_setup(
+        &ctx,
+        info,
+        0
+    );
+
+    if (ret != 0)
     {
         memset(key, 0, keyLength);
         mbedtls_md_free(&ctx);
@@ -176,15 +222,39 @@ void deriveAESKey(
         strlen(material)
     );
 
-    mbedtls_md_finish(&ctx, hash);
+    mbedtls_md_finish(
+        &ctx,
+        hash
+    );
 
     mbedtls_md_free(&ctx);
 
-    memcpy(key, hash, keyLength);
+    memcpy(
+        key,
+        hash,
+        keyLength
+    );
+
+    /* Debug: show exactly what was hashed */
+    Serial.print("[KDF] MATERIAL: ");
+    Serial.println(material);
+
+    Serial.print("[KDF] KEY: ");
+
+    for (size_t i = 0; i < keyLength; i++)
+    {
+        if (key[i] < 0x10)
+            Serial.print("0");
+
+        Serial.print(key[i], HEX);
+    }
+
+    Serial.println();
 }
 
+
 // ============================================================
-// CONVERT BYTES TO HEX
+// AES ENCRYPT
 // ============================================================
 
 bool aesEncrypt(
@@ -258,6 +328,11 @@ bool aesEncrypt(
     return result == 0;
 }
 
+
+// ============================================================
+// UPDATE KEY ROTATION
+// ============================================================
+
 void updateKeyRotation(CryptoPolicy policy)
 {
     bool policyChanged =
@@ -296,6 +371,11 @@ void updateKeyRotation(CryptoPolicy policy)
     }
 }
 
+
+// ============================================================
+// ENCRYPT TELEMETRY PACKET
+// ============================================================
+
 bool encryptTelemetryPacket(
     const String &packet,
     CryptoPolicy policy,
@@ -327,6 +407,17 @@ bool encryptTelemetryPacket(
         keyLength
     );
 
+    Serial.print("[AES] DERIVED KEY: ");
+
+    for (size_t i = 0; i < keyLength; i++)
+    {
+        if (derivedKey[i] < 0x10)
+            Serial.print("0");
+
+        Serial.print(derivedKey[i], HEX);
+    }
+
+Serial.println();
     uint8_t iv[16];
 
     for (int i = 0; i < 16; i++)
@@ -375,7 +466,15 @@ bool encryptTelemetryPacket(
     return true;
 }
 
-String bytesToHex(const unsigned char *data, size_t len)
+
+// ============================================================
+// CONVERT BYTES TO HEX
+// ============================================================
+
+String bytesToHex(
+    const unsigned char *data,
+    size_t len
+)
 {
     String result;
 
@@ -502,8 +601,11 @@ void sendTelemetry()
         ",GAS_STATUS=" + gasStatus +
         ",RUNNING";
 
-    // Add controlled security test condition.
-    // This does NOT modify the real MQ-2 value.
+
+    // Evaluation Test Harness Parameter:
+    // THREAT_TEST is used exclusively as a controlled benchmark hook to inject simulated
+    // threat levels and evaluate gatekeeper state transitions under reproducible experimental conditions.
+    // In production deployments, threat levels are derived autonomously from on-node anomaly metrics.
     if (testThreatLevel != "LOW")
     {
         packet += ",THREAT_TEST=" + testThreatLevel;
@@ -516,23 +618,43 @@ void sendTelemetry()
 
     String hmac = calculateHMAC(packet);
 
+    lastPacket = packet;
+    lastHMAC = hmac;
+
 
     // --------------------------------------------------------
     // SIMULATED CRITICAL ATTACK
     // --------------------------------------------------------
+    //
     // HMAC is calculated BEFORE tampering.
     // The modified packet therefore has an invalid HMAC.
 
     if (tamperNextPacket)
     {
         Serial.println();
-        Serial.println("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
-        Serial.println("[ATTACK] SIMULATING PACKET TAMPERING");
-        Serial.println("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!");
+        Serial.println(
+            "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+        );
 
-        Serial.println("[ATTACK] Original packet authenticated");
-        Serial.println("[ATTACK] Modifying packet AFTER HMAC");
-        Serial.println("[ATTACK] Original HMAC retained");
+        Serial.println(
+            "[ATTACK] SIMULATING PACKET TAMPERING"
+        );
+
+        Serial.println(
+            "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+        );
+
+        Serial.println(
+            "[ATTACK] Original packet authenticated"
+        );
+
+        Serial.println(
+            "[ATTACK] Modifying packet AFTER HMAC"
+        );
+
+        Serial.println(
+            "[ATTACK] Original HMAC retained"
+        );
 
         int fakeGasValue = 4095;
         String fakeGasStatus = "ALERT";
@@ -556,9 +678,18 @@ void sendTelemetry()
     // --------------------------------------------------------
 
     Serial.println();
-    Serial.println("========================================");
-    Serial.println("           ESP32 MAIN NODE");
-    Serial.println("----------------------------------------");
+
+    Serial.println(
+        "========================================"
+    );
+
+    Serial.println(
+        "           ESP32 MAIN NODE"
+    );
+
+    Serial.println(
+        "----------------------------------------"
+    );
 
     Serial.print("[TX] PACKET: ");
     Serial.println(packet);
@@ -567,9 +698,23 @@ void sendTelemetry()
     Serial.println(hmac);
 
 
-    // --------------------------------------------------------
-    // SEND DATA TO BLUE PILL
-    // --------------------------------------------------------
+    // ========================================================
+    // CLEAR STALE SECURITY RESPONSES
+    // ========================================================
+    //
+    // Remove any old Blue Pill responses before sending the
+    // current packet. This prevents an older SECURITY response
+    // from being associated with the current packet.
+
+    while (SecuritySerial.available())
+    {
+        SecuritySerial.read();
+    }
+
+
+    // ========================================================
+    // SEND CURRENT PACKET TO BLUE PILL
+    // ========================================================
 
     SecuritySerial.print("VERIFY|");
     SecuritySerial.print(packet);
@@ -581,10 +726,21 @@ void sendTelemetry()
     // --------------------------------------------------------
     // WAIT FOR SECURITY DECISION
     // --------------------------------------------------------
+    //
+    // Only accept a SECURITY response whose PKT number matches
+    // the packet that was just transmitted.
+    //
 
     unsigned long startTime = millis();
 
     String response = "";
+    bool responseMatched = false;
+
+    String expectedResponsePrefix =
+        "SECURITY,PKT=" +
+        String(packetCounter) +
+        ",";
+
 
     while (millis() - startTime < 1500)
     {
@@ -594,7 +750,36 @@ void sendTelemetry()
 
             if (c == '\n')
             {
-                break;
+                response.trim();
+
+                if (response.length() > 0)
+                {
+                    // ----------------------------------------
+                    // MATCHING RESPONSE
+                    // ----------------------------------------
+
+                    if (response.startsWith(
+                            expectedResponsePrefix))
+                    {
+                        responseMatched = true;
+                        break;
+                    }
+
+
+                    // ----------------------------------------
+                    // STALE RESPONSE
+                    // ----------------------------------------
+
+                    Serial.print(
+                        "[SECURITY] Ignoring stale response: "
+                    );
+
+                    Serial.println(response);
+
+                    response = "";
+                }
+
+                continue;
             }
 
             if (c != '\r')
@@ -609,7 +794,7 @@ void sendTelemetry()
     // SECURITY DECISION
     // --------------------------------------------------------
 
-    if (response.length() > 0)
+    if (responseMatched && response.length() > 0)
     {
         Serial.print("[RX] SECURITY: ");
         Serial.println(response);
@@ -622,11 +807,11 @@ void sendTelemetry()
         if (response.indexOf(",VALID,") != -1)
         {
             Serial.println(
-                "[PHASE 4] AUTHENTICATION VALID"
+                "AUTHENTICATION VALID"
             );
 
             Serial.println(
-                "[PHASE 4] AES ENCRYPTION AUTHORIZED"
+                "AES ENCRYPTION AUTHORIZED"
             );
 
 
@@ -714,53 +899,39 @@ void sendTelemetry()
                 // FINAL ENCRYPTED FRAME
                 // --------------------------------------------
 
-                Serial.print(
-                    "ENCRYPTED,PKT="
-                );
+            // ============================================================
+            // FINAL ENCRYPTED TRANSPORT FRAME (ENCRYPT-THEN-MAC)
+            // ESP32 -> BLUE PILL -> TM4C
+            // HMAC is computed over the ciphertext to prevent padding oracles
+            // ============================================================
 
-                Serial.print(
-                    packetCounter
-                );
+            String cipherHmac = calculateHMAC(ciphertextHex);
 
-                Serial.print(
-                    ",POLICY="
-                );
+            String encryptedFrame =
+                "ENC|1.0|MAIN_01"
+                "|SEQ=" + String(packetCounter) +
+                "|POLICY=" + policyToString(policy) +
+                "|ALG=" + algorithm +
+                "|KEYVER=" + String(usedKeyVersion) +
+                "|IV=" + ivHex +
+                "|DATA=" + ciphertextHex +
+                "|HMAC=" + cipherHmac;
 
-                Serial.print(
-                    policyToString(policy)
-                );
+            // ------------------------------------------------------------
+            // USB DEBUG OUTPUT ONLY
+            // ------------------------------------------------------------
 
-                Serial.print(
-                    ",ALG="
-                );
+            Serial.println();
+            Serial.println("[AES] FINAL ENCRYPTED FRAME:");
+            Serial.println(encryptedFrame);
 
-                Serial.print(
-                    algorithm
-                );
+            // ------------------------------------------------------------
+            // SEND ONLY THE ENCRYPTED NODE PACKET TO BLUE PILL
+            // ------------------------------------------------------------
 
-                Serial.print(
-                    ",KEYVER="
-                );
+            SecuritySerial.println(encryptedFrame);
 
-                Serial.print(
-                    usedKeyVersion
-                );
-
-                Serial.print(
-                    ",IV="
-                );
-
-                Serial.print(
-                    ivHex
-                );
-
-                Serial.print(
-                    ",DATA="
-                );
-
-                Serial.println(
-                    ciphertextHex
-                );
+            Serial.println("[TX] ENCRYPTED FRAME SENT TO BLUE PILL");
             }
             else
             {
@@ -799,6 +970,22 @@ void sendTelemetry()
 
 
         // ====================================================
+        // REPLAY PACKET
+        // ====================================================
+
+        else if (response.indexOf(",REPLAY,") != -1)
+        {
+            Serial.println(
+                "[SECURITY] REPLAY PACKET REJECTED"
+            );
+
+            Serial.println(
+                "[SECURITY] AES ENCRYPTION BLOCKED"
+            );
+        }
+
+
+        // ====================================================
         // UNKNOWN SECURITY RESPONSE
         // ====================================================
 
@@ -815,9 +1002,18 @@ void sendTelemetry()
     }
     else
     {
-        Serial.println(
-            "[RX] SECURITY: NO RESPONSE"
-        );
+        if (!responseMatched)
+        {
+            Serial.println(
+                "[RX] SECURITY: NO MATCHING RESPONSE"
+            );
+        }
+        else
+        {
+            Serial.println(
+                "[RX] SECURITY: NO RESPONSE"
+            );
+        }
 
         Serial.println(
             "[SECURITY] AES ENCRYPTION BLOCKED"
@@ -832,6 +1028,7 @@ void sendTelemetry()
     packetCounter++;
 }
 
+
 // ============================================================
 // PROCESS COMMANDS
 // ============================================================
@@ -843,11 +1040,10 @@ void processCommand()
         return;
     }
 
-
-    String command = Serial.readStringUntil('\n');
+    String command =
+        Serial.readStringUntil('\n');
 
     command.trim();
-
 
     if (command.length() == 0)
     {
@@ -865,8 +1061,14 @@ void processCommand()
         tamperNextPacket = false;
 
         Serial.println();
-        Serial.println(">>> LOW SECURITY MODE <<<");
-        Serial.println("Next packet will be evaluated as LOW.");
+        Serial.println(
+            ">>> LOW SECURITY MODE <<<"
+        );
+
+        Serial.println(
+            "Next packet will be evaluated as LOW."
+        );
+
         Serial.println();
     }
 
@@ -881,8 +1083,14 @@ void processCommand()
         tamperNextPacket = false;
 
         Serial.println();
-        Serial.println(">>> MEDIUM ATTACK MODE <<<");
-        Serial.println("Next packet will carry a MEDIUM test condition.");
+        Serial.println(
+            ">>> MEDIUM ATTACK MODE <<<"
+        );
+
+        Serial.println(
+            "Next packet will carry a MEDIUM test condition."
+        );
+
         Serial.println();
     }
 
@@ -897,8 +1105,14 @@ void processCommand()
         tamperNextPacket = false;
 
         Serial.println();
-        Serial.println(">>> HIGH ATTACK MODE <<<");
-        Serial.println("Next packet will carry a HIGH test condition.");
+        Serial.println(
+            ">>> HIGH ATTACK MODE <<<"
+        );
+
+        Serial.println(
+            "Next packet will carry a HIGH test condition."
+        );
+
         Serial.println();
     }
 
@@ -913,8 +1127,14 @@ void processCommand()
         tamperNextPacket = true;
 
         Serial.println();
-        Serial.println(">>> CRITICAL ATTACK MODE <<<");
-        Serial.println("Next packet will be tampered after HMAC.");
+        Serial.println(
+            ">>> CRITICAL ATTACK MODE <<<"
+        );
+
+        Serial.println(
+            "Next packet will be tampered after HMAC."
+        );
+
         Serial.println();
     }
 
@@ -929,8 +1149,14 @@ void processCommand()
         tamperNextPacket = true;
 
         Serial.println();
-        Serial.println(">>> CRITICAL ATTACK MODE <<<");
-        Serial.println("Next packet will be tampered after HMAC.");
+        Serial.println(
+            ">>> CRITICAL ATTACK MODE <<<"
+        );
+
+        Serial.println(
+            "Next packet will be tampered after HMAC."
+        );
+
         Serial.println();
     }
 
@@ -945,10 +1171,144 @@ void processCommand()
         tamperNextPacket = false;
 
         Serial.println();
-        Serial.println(">>> NORMAL MODE <<<");
-        Serial.println("Adaptive security test disabled.");
+        Serial.println(
+            ">>> NORMAL MODE <<<"
+        );
+
+        Serial.println(
+            "Adaptive security test disabled."
+        );
+
         Serial.println();
     }
+
+
+    // ========================================================
+    // ESP32 REPLAY ATTACK
+    // ========================================================
+
+    else if (command.equalsIgnoreCase("REPLAY"))
+    {
+        if (
+            lastPacket.length() > 0 &&
+            lastHMAC.length() > 0
+        )
+        {
+            Serial.println();
+            Serial.println(
+                "========== REPLAY ATTACK =========="
+            );
+
+            Serial.print(
+                "[REPLAY] Packet: "
+            );
+
+            Serial.println(lastPacket);
+
+            Serial.print(
+                "[REPLAY] HMAC: "
+            );
+
+            Serial.println(lastHMAC);
+
+
+            // ------------------------------------------------
+            // CLEAR STALE BLUE PILL RESPONSES
+            // ------------------------------------------------
+
+            while (SecuritySerial.available())
+            {
+                SecuritySerial.read();
+            }
+
+
+            // ------------------------------------------------
+            // SEND OLD PACKET
+            // ------------------------------------------------
+
+            SecuritySerial.print("VERIFY|");
+            SecuritySerial.print(lastPacket);
+            SecuritySerial.print("|");
+            SecuritySerial.print(lastHMAC);
+            SecuritySerial.print("\r\n");
+
+            Serial.println(
+                "[REPLAY] Old packet retransmitted."
+            );
+
+
+            // ------------------------------------------------
+            // WAIT FOR RESPONSE
+            // ------------------------------------------------
+
+            unsigned long startTime =
+                millis();
+
+            String response = "";
+
+            bool responseComplete = false;
+
+            while (
+                millis() - startTime < 1500
+            )
+            {
+                if (SecuritySerial.available())
+                {
+                    char c =
+                        SecuritySerial.read();
+
+                    if (c == '\n')
+                    {
+                        responseComplete = true;
+                        break;
+                    }
+
+                    if (c != '\r')
+                    {
+                        response += c;
+                    }
+                }
+            }
+
+
+            // ------------------------------------------------
+            // DISPLAY RESPONSE
+            // ------------------------------------------------
+
+            if (
+                responseComplete &&
+                response.length() > 0
+            )
+            {
+                Serial.print(
+                    "[REPLAY] Blue Pill: "
+                );
+
+                Serial.println(response);
+            }
+            else
+            {
+                Serial.println(
+                    "[REPLAY] Blue Pill: NO RESPONSE"
+                );
+            }
+
+            Serial.println(
+                "==================================="
+            );
+
+            Serial.println();
+        }
+        else
+        {
+            Serial.println();
+            Serial.println(
+                "[REPLAY] No packet available yet."
+            );
+            Serial.println();
+        }
+    }
+
 
     // ========================================================
     // STATUS COMMAND
@@ -956,31 +1316,59 @@ void processCommand()
 
     else if (command.equalsIgnoreCase("STATUS"))
     {
-        int gasValue = readGasSensor();
+        int gasValue =
+            readGasSensor();
 
-        String gasStatus = getGasStatus(gasValue);
-
+        String gasStatus =
+            getGasStatus(gasValue);
 
         Serial.println();
 
-        Serial.println("=========== ESP32 STATUS ===========");
-
-        Serial.print("Packet Counter : ");
-        Serial.println(packetCounter);
-
-        Serial.print("Attack Armed   : ");
         Serial.println(
-            tamperNextPacket ? "YES" : "NO"
+            "=========== ESP32 STATUS ==========="
         );
 
-        Serial.print("Gas Raw Value  : ");
-        Serial.println(gasValue);
+        Serial.print(
+            "Packet Counter : "
+        );
 
-        Serial.print("Gas Status     : ");
-        Serial.println(gasStatus);
+        Serial.println(
+            packetCounter
+        );
 
-        Serial.print("Free Heap      : ");
-        Serial.println(ESP.getFreeHeap());
+        Serial.print(
+            "Attack Armed   : "
+        );
+
+        Serial.println(
+            tamperNextPacket
+                ? "YES"
+                : "NO"
+        );
+
+        Serial.print(
+            "Gas Raw Value  : "
+        );
+
+        Serial.println(
+            gasValue
+        );
+
+        Serial.print(
+            "Gas Status     : "
+        );
+
+        Serial.println(
+            gasStatus
+        );
+
+        Serial.print(
+            "Free Heap      : "
+        );
+
+        Serial.println(
+            ESP.getFreeHeap()
+        );
 
         Serial.println(
             "===================================="
@@ -1003,7 +1391,45 @@ void setup()
 
     Serial.begin(115200);
 
+    const char *test = "FORTIS_ICS_AES_MASTER_2026|LIGHTWEIGHT|V=1";
 
+    uint8_t hash[32];
+
+    const mbedtls_md_info_t *info =
+        mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+
+    mbedtls_md_context_t ctx;
+
+    mbedtls_md_init(&ctx);
+
+    int ret = mbedtls_md_setup(&ctx, info, 0);
+
+    if (ret == 0)
+    {
+        mbedtls_md_starts(&ctx);
+
+        mbedtls_md_update(
+            &ctx,
+            (const unsigned char *)test,
+            strlen(test)
+        );
+
+        mbedtls_md_finish(&ctx, hash);
+
+        Serial.print("[SHA256 TEST] ");
+
+        for (int i = 0; i < 32; i++)
+        {
+            if (hash[i] < 0x10)
+                Serial.print("0");
+
+            Serial.print(hash[i], HEX);
+        }
+
+        Serial.println();
+    }
+
+    mbedtls_md_free(&ctx);
     // --------------------------------------------------------
     // ESP32 → BLUE PILL UART
     // --------------------------------------------------------
@@ -1020,7 +1446,10 @@ void setup()
     // GAS SENSOR ADC
     // --------------------------------------------------------
 
-    pinMode(GAS_SENSOR_PIN, INPUT);
+    pinMode(
+        GAS_SENSOR_PIN,
+        INPUT
+    );
 
     analogReadResolution(12);
 
@@ -1088,7 +1517,6 @@ void setup()
     Serial.println("  ATTACK,CRITICAL");
     Serial.println("  NORMAL");
     Serial.println("  STATUS");
-    Serial.println();
 
     Serial.println();
 }
@@ -1111,7 +1539,10 @@ void loop()
     // PERIODIC TELEMETRY
     // --------------------------------------------------------
 
-    if (millis() - lastPacketTime >= PACKET_INTERVAL)
+    if (
+        millis() - lastPacketTime >=
+        PACKET_INTERVAL
+    )
     {
         lastPacketTime = millis();
 

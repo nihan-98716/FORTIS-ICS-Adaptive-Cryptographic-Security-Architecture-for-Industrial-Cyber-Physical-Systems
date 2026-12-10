@@ -37,6 +37,46 @@ static uint32_t receivedPackets = 0;
 /* USER CODE BEGIN 0 */
 
 /* ============================================================
+ * BACKUP REGISTER PERSISTENT MONOTONIC SEQUENCE TRACKING
+ * Preserves anti-replay sequence counter state across resets and
+ * brownouts using STM32F103 Backup Data Registers (BKP_DR1 & BKP_DR2).
+ * ============================================================ */
+static void IWDG_Init(void)
+{
+    /* Enable LSI (~40 kHz) and configure IWDG for ~3.2s timeout (PR=/32, RLR=4095) */
+    IWDG->KR = 0x5555U; /* Enable register access */
+    IWDG->PR = 0x03U;   /* Prescaler /32 */
+    IWDG->RLR = 0x0FFFU;/* Reload value 4095 */
+    IWDG->KR = 0xAAAAU; /* Reload counter */
+    IWDG->KR = 0xCCCCU; /* Start IWDG */
+}
+
+static void IWDG_Refresh(void)
+{
+    IWDG->KR = 0xAAAAU;
+}
+
+static void BKP_Init(void)
+{
+    __HAL_RCC_PWR_CLK_ENABLE();
+    __HAL_RCC_BKP_CLK_ENABLE();
+    HAL_PWR_EnableBkUpAccess();
+}
+
+static uint32_t BKP_ReadSequence(void)
+{
+    uint16_t low = (uint16_t)BKP->DR1;
+    uint16_t high = (uint16_t)BKP->DR2;
+    return ((uint32_t)high << 16) | (uint32_t)low;
+}
+
+static void BKP_WriteSequence(uint32_t seq)
+{
+    BKP->DR1 = (uint16_t)(seq & 0xFFFF);
+    BKP->DR2 = (uint16_t)((seq >> 16) & 0xFFFF);
+}
+
+/* ============================================================
  * Receive one complete line from USART1
  * ============================================================ */
 
@@ -265,25 +305,47 @@ static void ProcessVerifyFrame(char *frame)
 
 
     /* ========================================================
-     * SECURITY DECISION
+     * SECURITY DECISION & MONOTONIC ANTI-REPLAY VERIFICATION
      * ======================================================== */
 
     if (hmacMatch)
     {
-        decision.authenticated = 1;
+        uint32_t currentSeq = (uint32_t)strtoul(packetId, NULL, 10);
+        uint32_t lastAcceptedSeq = BKP_ReadSequence();
 
         /*
-         * Authenticated packets are evaluated for
-         * the requested security test condition.
-         *
-         * The Blue Pill makes the actual
-         * threat → policy decision.
+         * Monotonic Sequence Freshness & Anti-Replay Verification
+         * Uses non-volatile BKP registers surviving coprocessor resets.
          */
-        decision.threat =
-            Threat_FromPacket((const uint8_t *)packet);
+        if (currentSeq > 0 && currentSeq <= lastAcceptedSeq)
+        {
+            /* Stale / Replayed sequence counter detected */
+            decision.authenticated = 0;
+            decision.threat = THREAT_CRITICAL;
+            decision.policy = POLICY_PARANOID;
+        }
+        else
+        {
+            decision.authenticated = 1;
 
-        decision.policy =
-            Policy_FromThreat(decision.threat);
+            /*
+             * Authenticated packets are evaluated for
+             * the requested security test condition.
+             *
+             * The Blue Pill makes the actual
+             * threat -> policy decision.
+             */
+            decision.threat =
+                Threat_FromPacket((const uint8_t *)packet);
+
+            decision.policy =
+                Policy_FromThreat(decision.threat);
+
+            if (currentSeq > 0)
+            {
+                BKP_WriteSequence(currentSeq);
+            }
+        }
     }
     else
     {
@@ -391,15 +453,21 @@ int main(void)
 
     /* USER CODE BEGIN 2 */
 
+    BKP_Init();
+    receivedPackets = BKP_ReadSequence();
+    IWDG_Init();
+
     const char startupMessage[] =
         "\r\n"
         "================================================\r\n"
-        "       BLUE PILL SECURITY COPROCESSOR\r\n"
-        "              PHASE 3 START\r\n"
+        " FORTIS-ICS SECURITY GATEKEEPER & PROTOCOL FIREWALL\r\n"
+        "               (STM32F103 BLUE PILL)\r\n"
         "================================================\r\n"
         "[SECURITY] SHA-256       : READY\r\n"
         "[SECURITY] HMAC-SHA256   : READY\r\n"
         "[SECURITY] AUTHENTICATION: READY\r\n"
+        "[SECURITY] BKP ANTI-REPLAY: READY\r\n"
+        "[SECURITY] IWDG WATCHDOG : READY\r\n"
         "[SECURITY] UART          : READY\r\n"
         "[SECURITY] ATOMIC FRAME  : READY\r\n"
         "================================================\r\n\r\n";
@@ -418,8 +486,12 @@ int main(void)
 
     /* Infinite loop ------------------------------------------*/
 
+    uint32_t lastHeartbeatTick = HAL_GetTick();
+
     while (1)
     {
+        IWDG_Refresh();
+
         /*
          * Wait for one complete:
          *
@@ -431,6 +503,14 @@ int main(void)
                 sizeof(rxBuffer)))
         {
             ProcessVerifyFrame(rxBuffer);
+            lastHeartbeatTick = HAL_GetTick();
+        }
+        else if ((HAL_GetTick() - lastHeartbeatTick) >= 2000U)
+        {
+            char hbFrame[64];
+            snprintf(hbFrame, sizeof(hbFrame), "HEARTBEAT|STM32|%lu|ALIVE\r\n", (unsigned long)receivedPackets);
+            HAL_UART_Transmit(&huart1, (uint8_t *)hbFrame, strlen(hbFrame), 100);
+            lastHeartbeatTick = HAL_GetTick();
         }
     }
 }

@@ -47,6 +47,14 @@ const char* Policy_ToString(SecurityPolicy policy)
     }
 }
 
+/* ============================================================
+   EVALUATION TEST HARNESS / THREAT PARSER
+   THREAT_TEST is used as a controlled benchmark parameter to inject
+   simulated threat levels and evaluate gatekeeper state transitions
+   under reproducible experimental conditions. In production deployments,
+   threat levels are derived autonomously from on-node anomaly metrics
+   and physical telemetry thresholds.
+   ============================================================ */
 ThreatLevel Threat_FromPacket(const uint8_t *packet)
 {
     const char *marker =
