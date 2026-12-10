@@ -34,3 +34,23 @@ venv/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Keil uVision build output
+Objects/
+RTE/
+Listings/
+*.uvguix.*
+EventRecorderStub.scvd
+
+# Vite / Frontend build output
+frontend/dist/
+
+# LaTeX & HTML temporary files
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.toc
+*.html
+temp_*
