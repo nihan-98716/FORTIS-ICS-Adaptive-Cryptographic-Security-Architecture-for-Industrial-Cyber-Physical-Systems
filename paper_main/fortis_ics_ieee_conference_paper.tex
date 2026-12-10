@@ -1,0 +1,935 @@
+\documentclass[conference]{IEEEtran}
+
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+
+\usepackage{amsmath,amssymb,amsfonts}
+
+\usepackage{algorithmic}
+
+\usepackage{graphicx}
+
+\usepackage{textcomp}
+
+\usepackage{xcolor}
+
+\usepackage{booktabs}
+
+\usepackage{multirow}
+
+\usepackage{url}
+
+\usepackage{balance}
+
+
+
+\setlength{\textfloatsep}{4pt plus 1.0pt minus 1.0pt}
+
+\setlength{\floatsep}{3pt plus 1.0pt minus 1.0pt}
+
+\setlength{\intextsep}{3pt plus 1.0pt minus 1.0pt}
+
+\setlength{\dbltextfloatsep}{4pt plus 1.0pt minus 1.0pt}
+
+\setlength{\dblfloatsep}{3pt plus 1.0pt minus 1.0pt}
+
+
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+
+
+\begin{document}
+
+
+
+\title{FORTIS-ICS: A Multi-Tier Hardware-Isolated Adaptive Cryptographic Architecture for Heterogeneous Industrial Cyber-Physical Systems}
+
+
+
+\author{
+
+\IEEEauthorblockN{Kailash Kumar}
+
+\IEEEauthorblockA{\textit{Dept. of Computer and Communication Engineering} \\
+
+\textit{Amrita School of Engineering, Chennai} \\
+
+\textit{Amrita Vishwa Vidyapeetham, India} \\
+
+Roll No: CH.EN.U4CCE24012 \\
+
+kailashkumar@ch.amrita.edu}
+
+\and
+
+\IEEEauthorblockN{M Nihan Anoop}
+
+\IEEEauthorblockA{\textit{Dept. of Computer and Communication Engineering} \\
+
+\textit{Amrita School of Engineering, Chennai} \\
+
+\textit{Amrita Vishwa Vidyapeetham, India} \\
+
+Roll No: CH.EN.U4CCE24016 \\
+
+nihananoop2020@gmail.com}
+
+\and
+
+\IEEEauthorblockN{Faculty Advisor}
+
+\IEEEauthorblockA{\textit{Dept. of Computer and Communication Engineering} \\
+
+\textit{Amrita School of Engineering, Chennai} \\
+
+\textit{Amrita Vishwa Vidyapeetham, India} \\
+
+advisor@ch.amrita.edu}
+
+}
+
+
+
+\maketitle
+
+
+
+\begin{abstract}
+
+Industrial cyber-physical systems (ICPS) tie together microcontrollers with very different memory and processing budgets. On a conventional single-core edge device, sensing and security code share the same memory, so a software compromise can expose cryptographic keys and open the door to false data injection and replay attacks. Static security parameters add a second problem: they cannot balance protection against real-time constraints. We present FORTIS-ICS, an embedded security architecture built around an in-line hardware protocol gatekeeper and policy firewall running on an ARM Cortex-M3 coprocessor (STM32F103C8T6, $72\,\text{MHz}$). The gatekeeper sits between the edge nodes (ESP32 and Arduino UNO) and an ARM Cortex-M4F supervisory gateway (TI TM4C123GH6PM, $80\,\text{MHz}$) and runs a 6-stage verification sequence: frame syntax parsing, constant-time HMAC-SHA256 authentication, monotonic sequence freshness checking, dynamic threat quantification ($\Theta \in [0, 100]$), policy selection across four states (\textit{Lightweight}, \textit{Normal}, \textit{Enhanced}, \textit{Paranoid}), and authorization. Ephemeral session keys are derived deterministically via SHA-256 across policies and epochs: $K_{enc} = \text{Truncate}_L(\text{SHA-256}(K_{master} \parallel \text{Policy} \parallel \text{Version}))$. An Encrypt-then-MAC (EtM) scheme authenticates ciphertexts before the gateway runs AES decryption, which removes padding oracle vulnerabilities. Across 3,000 physical testbed trials (2,500 authentic, 300 tampered, 200 replayed), the gatekeeper achieved 100\% attack detection with zero false authorizations. End-to-end latency stayed between $9.58\,\text{ms}$ and $10.37\,\text{ms}$, and SRAM utilization was $8.25\,\text{KB}$ (41.25\%).
+
+\end{abstract}
+
+
+
+\begin{IEEEkeywords}
+
+Industrial cyber-physical systems, hardware security coprocessor, adaptive cryptography, false data injection, replay resilience, ARM Cortex-M, empirical benchmarking.
+
+\end{IEEEkeywords}
+
+
+
+\section{Introduction}
+
+Industrial cyber-physical systems (ICPS) combine sensing, processing, and field telemetry on platforms with very different computational budgets \cite{Atzori2010, Miorandi2012}. Real installations such as substations, water treatment facilities, and refineries rarely run uniform hardware \cite{Sicari2015, Sridhar2012}. A 32-bit edge node may sit next to 8-bit microcontrollers, legacy serial fieldbuses, and analog transducers. Most legacy industrial protocols (Modbus, DNP3, and CAN) have no native cryptographic authentication, no sequence freshness indicators, and no payload encryption, so they depend entirely on perimeter firewalls \cite{Cardenas2008, NIST80082}.
+
+
+
+Stuxnet \cite{Karnouskos2011}, Triton, and Industroyer showed that adversaries can get past the perimeter and talk directly to field devices \cite{Humayed2017}. Two attack classes are especially dangerous:
+
+\begin{enumerate}
+
+    \item \textit{False Data Injection (FDI):} An attacker intercepts unauthenticated serial packets and alters the sensor values. Controllers are misled, and a dangerous process excursion goes unnoticed \cite{Liu2011, Pasqualetti2013}.
+
+    \item \textit{Replay Attacks:} An adversary records valid frames and retransmits them later. Without sequence freshness, controllers accept the stale process state as current \cite{Urbina2016}.
+
+\end{enumerate}
+
+Left unchecked, these attacks can damage equipment, force shutdowns, and put lives at risk \cite{Neshenko2019, Sharma2018}.
+
+
+
+AES \cite{FIPS197} and HMAC-SHA256 \cite{Krawczyk1997} give strong mathematical protection, but legacy ICPS face three barriers to using them \cite{IEC62443, Stallings2017}. (i) \textit{Processor Co-Location:} application code and cryptographic routines run on the same core, so a software fault or buffer overflow can expose master keys held in shared memory \cite{Francillon2012, Noorman2013}. (ii) \textit{Hardware Heterogeneity:} resource-constrained 8-bit microcontrollers, such as the ATmega328P with 2 KB of SRAM, cannot host complex security handshakes \cite{Deogirikar2017, Barker2020}. (iii) \textit{Static Rigidity:} a fixed configuration wastes CPU cycles during calm operation and leaves nodes under-protected during an attack \cite{Thakor2021, Lin2021}.
+
+
+
+We introduce \textbf{FORTIS-ICS}, an embedded security architecture that places an in-line hardware protocol gatekeeper and policy firewall (STM32F103C8T6, ARM Cortex-M3) in the data path. The gatekeeper mediates telemetry from heterogeneous edge nodes (ESP32 and Arduino UNO) before encrypted records go on to a supervisory gateway (TI TM4C123GH6PM, ARM Cortex-M4F).
+
+
+
+Our primary contributions are:
+
+\begin{enumerate}
+
+    \item \textit{In-Line Hardware Gatekeeper Architecture:} Protocol checks run on a dedicated, physically separate coprocessor, so unauthenticated or replayed frames are dropped before they reach the plant bus.
+
+    \item \textit{Adaptive Threat Scoring:} An autonomous engine on the coprocessor computes $\Theta \in [0, 100]$ and uses it to steer four dynamic security policies.
+
+    \item \textit{Deterministic Epoch KDF and EtM:} Keys are derived per epoch with SHA-256 and no multi-round handshake, and transport follows Encrypt-then-MAC.
+
+    \item \textit{Empirical Validation:} We benchmarked 3,000 physical trials under active FDI and replay attacks. All attacks were rejected (100\% rejection), within a $9.58$--$10.37\,\text{ms}$ latency envelope.
+
+\end{enumerate}
+
+
+
+\section{Related Work}
+
+
+
+\subsection{ICPS Vulnerabilities and Attack Models}
+
+Industrial networks were engineered for real-time determinism, not cryptographic security \cite{Cardenas2008, NIST80082}. Modern fieldbuses still carry unauthenticated process variables over serial lines, which leaves plants open to spoofing and tampering \cite{Humayed2017, Mosenia2016}. Pasqualetti et al. \cite{Pasqualetti2013} and Liu et al. \cite{Liu2011} laid the mathematical groundwork for FDI attacks and showed that an adversary who knows the plant topology can inject a stealthy bias without triggering state-estimator alarms. Urbina et al. \cite{Urbina2016} and Teixeira et al. \cite{Teixeira2015} showed that physics-based anomaly detectors have trouble isolating replayed sensor signals while the plant is fluctuating. Giraldo et al. \cite{Giraldo2017} noted that protocol-level cryptographic authentication has to come before physical-layer anomaly detection.
+
+
+
+\subsection{Hardware-Enforced Isolation and Adaptive Security}
+
+Physical and architectural isolation keeps critical cryptographic state out of reach of software exploits. Secure microcontrollers, trusted execution environments (TEEs), and hardware security modules (HSMs) all separate keys from application code \cite{Francillon2012, Koeberl2014}. SMART \cite{Francillon2012} and Sancus \cite{Noorman2013} are hardware-software co-designs that give low-cost embedded processors a minimal root of trust. Eldefrawy et al. \cite{Eldefrawy2012} developed attestation for isolated devices, and SecOC uses hardware security modules to authenticate CAN frames \cite{Wolf2004}. Di Pietro et al. \cite{DiPietro2014} pointed out that single-core sensors are vulnerable to memory tampering, and Regenscheid \cite{Regenscheid2018} recommended hardware-isolated engines to resist firmware modification. Static security carries a fixed computational overhead \cite{Dinu2015}; adaptive schemes instead adjust cipher parameters at run time \cite{Lin2021, Fritz2018}. NIST guidelines (SP 800-38A \cite{Dworkin2001}, SP 800-57 \cite{Barker2020}, SP 800-131A \cite{Barker2019}) advise rotating keys to limit how much ciphertext any one key produces. FORTIS-ICS ties threat evaluation directly to deterministic epoch-based key derivation and Encrypt-then-MAC, all on an isolated gatekeeper coprocessor.
+
+
+
+\begin{figure*}[t]
+
+\centering
+
+\includegraphics[width=\textwidth]{figures/fig1_system_architecture.png}
+
+\caption{System architecture and trust boundaries in FORTIS-ICS. Sensor acquisition runs on untrusted edge nodes, the dedicated STM32F103 gatekeeper coprocessor handles protocol verification and policy enforcement, and encrypted telemetry then streams to the TM4C123G supervisory gateway.}
+
+\label{fig:arch}
+
+\end{figure*}
+
+
+
+\section{System Architecture and Trust Boundaries}
+
+
+
+\subsection{Threat Model and Topology}
+
+We assume an adversary with physical access to the fieldbus lines between edge nodes and gateways (Fig.~\ref{fig:arch}). The attacker can eavesdrop on transmissions, inject arbitrary frames, alter payload bytes, and replay recorded frames. The edge microcontrollers run untrusted application firmware that may contain vulnerabilities. The internal silicon registers and flash memory of the dedicated coprocessor, however, stay protected by hardware lock bits.
+
+
+
+FORTIS-ICS partitions industrial telemetry into three physical tiers:
+
+\begin{itemize}
+
+    \item \textit{Tier 1 (Edge Nodes):} Node 1 (ESP32 DevKit V1) reads analog gas levels from an MQ-2 transducer on pin VP (GPIO36). Node 2 (Arduino UNO R3) samples temperature and humidity from a DHT11 sensor on pin D2.
+
+    \item \textit{Tier 2 (Security Gatekeeper):} The STM32F103C8T6 coprocessor acts as an in-line protocol firewall. It talks to Node 1 over USART2 ($115,200\,\text{bps}$) and to Node 2 over USART1 ($9,600\,\text{bps}$), and it handles syntactic validation, rate limiting, and threat-adaptive crypto governance.
+
+    \item \textit{Tier 3 (Supervisory Gateway):} The TI TM4C123GH6PM receives verified records over UART3 ($115,200\,\text{bps}$), decrypts the payloads, and streams the verified telemetry to SCADA logging interfaces over UART0.
+
+\end{itemize}
+
+Table~\ref{tab:hw_specs} summarizes hardware characteristics across system tiers.
+
+
+
+\begin{table}[t]
+
+\caption{Hardware Specifications Across System Tiers}
+
+\label{tab:hw_specs}
+
+\centering
+
+\scriptsize
+
+\setlength{\tabcolsep}{2pt}
+
+\renewcommand{\arraystretch}{0.92}
+
+\begin{tabular}{@{}lllll@{}}
+
+\toprule
+
+\textbf{Parameter} & \textbf{Node 1 (ESP32)} & \textbf{Node 2 (UNO)} & \textbf{Coprocessor (STM32)} & \textbf{Gateway (TM4C)} \\ \midrule
+
+Microcontroller    & ESP32-WROOM-32          & ATmega328P            & STM32F103C8T6                & TM4C123GH6PM            \\
+
+Core Architecture  & Xtensa Dual 32-bit      & AVR 8-bit             & ARM Cortex-M3                & ARM Cortex-M4F          \\
+
+Clock Frequency    & 240 MHz                 & 16 MHz                & 72 MHz                       & 80 MHz (PLL)            \\
+
+SRAM / Flash       & 520 KB / 4 MB           & 2 KB / 32 KB          & 20 KB / 64 KB                & 32 KB / 256 KB          \\
+
+Logic Level        & 3.3 V                   & 5.0 V                 & 3.3 V                        & 3.3 V                   \\
+
+Interface          & UART2 (115.2 kbps)      & SoftSerial (9.6 kbps) & USART1/2/3                   & UART3 + UART0           \\
+
+Sensor Attached    & MQ-2 Gas (Analog)       & DHT11 Temp/Hum        & None (Security Only)         & Supervisory Bus Gateway \\
+
+Primary Role       & Edge Telemetry 1        & Edge Telemetry 2      & Security Gatekeeper          & Decryptor / Gateway     \\ \bottomrule
+
+\end{tabular}
+
+\end{table}
+
+
+
+\begin{figure}[t]
+
+\centering
+
+\includegraphics[width=\columnwidth]{figures/fig2_protocol_fsm.png}
+
+\caption{Security pipeline operations: (a) Flowchart of the 6-stage decision sequence on the STM32 coprocessor. (b) Protocol handshake sequence between edge node, coprocessor, and gateway.}
+
+\label{fig:decision_fsm}
+
+\end{figure}
+
+
+
+\subsection{Security Decision Pipeline}
+
+Every inbound frame passes through a sequential 6-stage validation pipeline on the STM32 coprocessor (Fig.~\ref{fig:decision_fsm}(a)):
+
+\begin{enumerate}
+
+    \item \textit{Structure Validation:} The coprocessor parses incoming \texttt{VERIFY} frames and checks the node ID ($\text{Node} \in \{\mathtt{MAIN\_01}, \mathtt{UNO\_01}\}$), the sequence counter, and the 64-character hex HMAC string. Malformed frames are dropped immediately.
+
+    \item \textit{Constant-Time HMAC Authentication:} The coprocessor computes the expected tag $\tau' = \text{HMAC-SHA256}(K_{node}, \mathcal{M})$ with the pre-shared key $K_{node}$ and compares it in constant time:
+
+    \begin{equation}
+
+    \Delta(\tau, \tau') = \bigvee_{i=0}^{31} \big(\tau[i] \oplus \tau'[i]\big).
+
+    \end{equation}
+
+    If $\Delta \neq 0$, the frame is dropped, $\Theta \gets 98$, and the policy is set to \texttt{PARANOID}.
+
+    \item \textit{Monotonic Sequence Freshness:} The sequence counter $k$ is checked against the last accepted value:
+
+    \begin{equation}
+
+    \text{Freshness}(k) = \begin{cases} 
+
+    \text{VALID}, & \text{if } k > k_{last}[\text{Node}] \\ 
+
+    \text{REPLAY}, & \text{if } k \le k_{last}[\text{Node}].
+
+    \end{cases}
+
+    \end{equation}
+
+    A stale counter ($k \le k_{last}$) causes the frame to be discarded and $\Theta$ to escalate ($\Theta \gets 98$), without advancing $k_{last}$. Anti-replay state survives resets in the hardware backup registers ($\mathtt{BKP\_DR1/DR2}$).
+
+    \item \textit{Dynamic Threat Quantification:} The threat score combines several parameters:
+
+    \begin{equation}
+
+    \Theta = w_T \cdot \delta_T + w_{\mu} \cdot \delta_{\mu} + w_{\sigma} \cdot \delta_{\sigma} + w_{\epsilon} \cdot \mathcal{E}_{comm},
+
+    \end{equation}
+
+    with weights $w_T = 0.30$, $w_{\mu} = 0.20$, $w_{\sigma} = 0.25$, and $w_{\epsilon} = 0.25$. An active attack forces $\Theta \gets 100$.
+
+    \item \textit{Adaptive Policy Selection:} The threat score $\Theta$ selects one of the policies $P_1$--$P_4$ (Table~\ref{tab:policies}).
+
+    \item \textit{Authorization and Encrypt-then-MAC Forwarding:} The gatekeeper signals authorization along with the active policy $P_i$. The edge node then derives $K_{enc}$, encrypts the payload with AES-CBC, computes an HMAC tag over the ciphertext ($\tau = \text{HMAC-SHA256}(K_{node}, \text{Hex}(\mathcal{C}))$), and sends the protected \texttt{ENC} frame through the gatekeeper to the TM4C gateway.
+
+\end{enumerate}
+
+
+
+\begin{table}[t]
+
+\caption{Security Policy Mapping and Cryptographic Attributes}
+
+\label{tab:policies}
+
+\centering
+
+\footnotesize
+
+\setlength{\tabcolsep}{2.5pt}
+
+\renewcommand{\arraystretch}{0.92}
+
+\begin{tabular}{@{}lllll@{}}
+
+\toprule
+
+\textbf{Policy} & \textbf{Threat Score ($\Theta$)} & \textbf{Cipher} & \textbf{Key Rotation} & \textbf{Security Enforcement} \\ \midrule
+
+$P_1$: Lightweight & $0 \le \Theta \le 25$         & AES-128         & Session / Static      & Baseline Processing \\
+
+$P_2$: Normal      & $26 \le \Theta \le 50$        & AES-128         & Every 10 Packets      & Standard Verification \\
+
+$P_3$: Enhanced    & $51 \le \Theta \le 75$        & AES-256         & Every 5 Packets       & Heightened Scrutiny \\
+
+$P_4$: Paranoid    & $76 \le \Theta \le 100$       & AES-256         & Every Packet          & Full Defensive Lockdown \\ \bottomrule
+
+\end{tabular}
+
+\end{table}
+
+
+
+\begin{figure}[t]
+
+\centering
+
+\includegraphics[width=\columnwidth]{figures/fig3_latency_breakdown.png}
+
+\caption{Adaptive cryptographic governance: (a) 4-tier threat-adaptive finite state machine. (b) Deterministic key derivation pipeline generating ephemeral AES session keys.}
+
+\label{fig:fsm_kdf}
+
+\end{figure}
+
+
+
+\section{Hardware and Firmware Implementation}
+
+
+
+\subsection{Physical Interconnects and UART Subsystem}
+
+The testbed uses dedicated hardware serial buses. Node 1 connects to the STM32 coprocessor over UART2 ($115,200\,\text{bps}$) on pins PA2 (TX) and PA3 (RX). Node 2 connects over USART1 ($9,600\,\text{bps}$) using software serial on pins D8 and D9. The coprocessor forwards authorized frames to the TM4C gateway over USART3 on pins PB10 (TX) and PB11 (RX), wired to TM4C pins PC6 (U3RX) and PC7 (U3TX). The TM4C sends diagnostic telemetry to supervisory consoles over UART0 on pins PA0 (U0RX) and PA1 (U0TX).
+
+
+
+\subsection{Deterministic Epoch-Based Key Derivation}
+
+To avoid multi-round handshakes over constrained fieldbuses, FORTIS-ICS derives keys deterministically per epoch, following NIST SP 800-57 and SP 800-131A \cite{Barker2020, Barker2019}. The edge nodes and the TM4C gateway run the derivation synchronously (Fig.~\ref{fig:fsm_kdf}(b)):
+
+\begin{equation}
+
+\begin{aligned}
+
+\text{Material} &= K_{master} \parallel \mathtt{"|"} \parallel \text{Str}(P_i) \parallel \mathtt{"|V="} \parallel \text{Str}(V_{key}), \\
+
+K_{enc} &= \text{Truncate}_{L_{key}}\Big(\text{SHA-256}(\text{Material})\Big),
+
+\end{aligned}
+
+\end{equation}
+
+where $L_{key} = 16\,\text{bytes}$ for AES-128 and $32\,\text{bytes}$ for AES-256 \cite{Daemen2002}. The key version $V_{key}$ increments on the policy schedule (Table~\ref{tab:policies}), so session keys refresh across epochs and no key material is ever re-transmitted.
+
+
+
+\subsection{Frame Encapsulation, Encrypt-then-MAC, and Parsing}
+
+Payloads are padded under PKCS\#7 and encrypted with AES-CBC \cite{Dworkin2001}:
+
+\begin{equation}
+
+\mathcal{M}^* = \mathcal{M} \parallel p^p, \quad C_j = \text{AES-ENC}_{K_{enc}}(C_{j-1} \oplus M^*_j), \quad C_0 = IV,
+
+\end{equation}
+
+where $p = 16 - (|\mathcal{M}| \pmod{16})$. To rule out Vaudenay-style padding oracle attacks, FORTIS-ICS strictly enforces Encrypt-then-MAC (EtM). The node computes the authentication tag $\tau$ over the serialized ciphertext hex:
+
+\begin{equation}
+
+\tau = \text{HMAC-SHA256}\big(K_{node}, \text{Hex}(\mathcal{C})\big).
+
+\end{equation}
+
+The node packs the ciphertext and tag into an authenticated wire frame:
+
+\begin{equation}
+
+\begin{aligned}
+
+\mathcal{F}_{trans} = &\;\mathtt{"ENC|1.0|"} \parallel \text{Node} \parallel \mathtt{"|POLICY="} \parallel \text{Str}(P_i) \\
+
+&\parallel \mathtt{"|ALG="} \parallel \text{Alg} \parallel \mathtt{"|KEYVER="} \parallel V_{key} \\
+
+&\parallel \mathtt{"|IV="} \parallel \text{Hex}(IV) \parallel \mathtt{"|DATA="} \parallel \text{Hex}(\mathcal{C}) \\
+
+&\parallel \mathtt{"|HMAC="} \parallel \text{Hex}(\tau) \parallel \mathtt{"\backslash r\backslash n"}.
+
+\end{aligned}
+
+\end{equation}
+
+The TM4C gateway verifies the HMAC in constant time \textit{before} it calls AES decryption:
+
+\begin{equation}
+
+\Delta\big(\tau, \text{HMAC-SHA256}(K_{node}, \text{Hex}(\mathcal{C}))\big) \stackrel{?}{=} 0.
+
+\end{equation}
+
+If $\Delta \neq 0$, the frame is aborted and discarded immediately. The gateway decrypts with AES-CBC only after the tag validates:
+
+\begin{equation}
+
+M^*_j = \text{AES-DEC}_{K_{enc}}(C_j) \oplus C_{j-1}, \quad C_0 = IV.
+
+\end{equation}
+
+
+
+\section{Experimental Setup}
+
+The testbed has four physical microcontrollers wired on an industrial backplane. Node 1 (ESP32) samples an analog MQ-2 gas sensor every $200\,\text{ms}$ through its 12-bit SAR ADC, and Node 2 (Arduino UNO) polls a DHT11 sensor at $1\,\text{Hz}$. The STM32 coprocessor and the TM4C gateway run bare-metal C firmware built on mbedTLS 2.28.0 \cite{ARM_mbedTLS, ST_STM32F1, Texas_TM4C}.
+
+
+
+To benchmark policy state transitions under controlled, reproducible conditions, we added an evaluation test-harness hook (\texttt{THREAT\_TEST=}) to the node firmware. The hook lets the automated testbed inject simulated threat conditions alongside real sensor noise across 3,000 physical transmissions:
+
+\begin{itemize}
+
+    \item \textit{Authentic Traffic ($N=2,500$):} Legitimate sensor readings with valid sequence numbers and genuine HMAC tags.
+
+    \item \textit{False Data Injection ($N=300$):} Frames whose gas or temperature readings were forged to maximum scale while keeping the original HMAC tags.
+
+    \item \textit{Replay Packets ($N=200$):} Stored valid packets sent out of sequence ($k \le k_{last}$).
+
+\end{itemize}
+
+
+
+\section{Empirical Results and Performance Benchmarks}
+
+
+
+\subsection{Cryptographic Primitive Execution Times}
+
+Table~\ref{tab:crypto_bench} lists benchmark timings over 1,000 iterations for the core cryptographic operations. On the STM32 coprocessor at $72\,\text{MHz}$, HMAC-SHA256 takes $154.2\,\mu\text{s}$, and AES-128 and AES-256 encryption take $38.4\,\mu\text{s}$ and $49.6\,\mu\text{s}$, respectively.
+
+
+
+\begin{table}[t]
+
+\caption{Microcontroller Cryptographic Execution Benchmarks}
+
+\label{tab:crypto_bench}
+
+\centering
+
+\footnotesize
+
+\setlength{\tabcolsep}{3pt}
+
+\renewcommand{\arraystretch}{0.92}
+
+\begin{tabular}{@{}lccc@{}}
+
+\toprule
+
+\textbf{Cryptographic Operation} & \textbf{ESP32 (240 MHz)} & \textbf{STM32F103 (72 MHz)} & \textbf{TM4C123G (80 MHz)} \\ \midrule
+
+SHA-256 (64 B block)             & $18.2\,\mu\text{s}$      & $82.4\,\mu\text{s}$         & $71.6\,\mu\text{s}$        \\
+
+HMAC-SHA256                      & $34.5\,\mu\text{s}$      & $154.2\,\mu\text{s}$        & $136.8\,\mu\text{s}$       \\
+
+AES-128-CBC Encrypt              & $12.1\,\mu\text{s}$      & $38.4\,\mu\text{s}$         & $33.2\,\mu\text{s}$        \\
+
+AES-128-CBC Decrypt              & $13.4\,\mu\text{s}$      & $41.2\,\mu\text{s}$         & $35.8\,\mu\text{s}$        \\
+
+AES-256-CBC Encrypt              & $15.8\,\mu\text{s}$      & $49.6\,\mu\text{s}$         & $43.1\,\mu\text{s}$        \\
+
+AES-256-CBC Decrypt              & $17.2\,\mu\text{s}$      & $53.8\,\mu\text{s}$         & $46.5\,\mu\text{s}$        \\ \bottomrule
+
+\end{tabular}
+
+\end{table}
+
+
+
+\begin{figure}[t]
+
+\centering
+
+\includegraphics[width=\columnwidth]{figures/fig4_cpu_and_memory.png}
+
+\caption{Performance benchmarks: (a) Stage-by-stage latency across adaptive policies. (b) CPU load comparison against static baseline profiles. (c) Firmware memory footprint distribution.}
+
+\label{fig:benchmarks}
+
+\end{figure}
+
+
+
+\begin{table}[t]
+
+\caption{End-to-End Latency Breakdown Across Policies (ms)}
+
+\label{tab:latency}
+
+\centering
+
+\scriptsize
+
+\setlength{\tabcolsep}{2.5pt}
+
+\renewcommand{\arraystretch}{0.92}
+
+\begin{tabular}{@{}lrrrr@{}}
+
+\toprule
+
+\textbf{Pipeline Stage}            & \textbf{Lightweight ($P_1$)} & \textbf{Normal ($P_2$)} & \textbf{Enhanced ($P_3$)} & \textbf{Paranoid ($P_4$)} \\ \midrule
+
+1. Sensor Read \& Local HMAC       & 0.245                  & 0.245                 & 0.245                & 0.245                     \\
+
+2. Edge to Coprocessor UART        & 4.120                  & 4.120                 & 4.120                & 4.120                     \\
+
+3. Coprocessor HMAC \& Freshness   & 0.185                  & 0.185                 & 0.185                & 0.185                     \\
+
+4. Threat Scoring \& Policy FSM    & 0.042                  & 0.042                 & 0.042                & 0.042                     \\
+
+5. Coprocessor to Edge UART        & 0.820                  & 0.820                 & 0.820                & 0.820                     \\
+
+6. Node Key Derivation \& Encrypt  & 0.089                  & 0.109                 & 0.718                & 0.748                     \\
+
+7. Node to Gateway UART Transit    & 3.770                  & 3.770                 & 3.770                & 3.770                     \\
+
+8. TM4C Gateway Verify \& Decrypt  & 0.312                  & 0.312                 & 0.445                & 0.445                     \\ \midrule
+
+\textbf{Total Pipeline Latency}    & \textbf{9.583 ms}      & \textbf{9.603 ms}     & \textbf{10.345 ms}   & \textbf{10.375 ms}        \\ \bottomrule
+
+\end{tabular}
+
+\end{table}
+
+
+
+\subsection{End-to-End Latency and Core Utilization}
+
+Table~\ref{tab:latency} gives the latency measurements for all four policies. Total latency runs from $9.583\,\text{ms}$ ($P_1$) to $10.375\,\text{ms}$ ($P_4$). Serial UART transmission at $115,200\,\text{bps}$ accounts for over 85\% of the total, while the cryptographic computations need less than $1.2\,\text{ms}$. Fig.~\ref{fig:benchmarks}(b) compares FORTIS-ICS against static profiles:
+
+\begin{itemize}
+
+    \item \textit{Fixed AES-128 Baseline:} $9.58\,\text{ms}$ latency and 12.4\% crypto CPU load, with no threat adaptability.
+
+    \item \textit{Fixed AES-256 Baseline:} $10.37\,\text{ms}$ latency and 21.8\% crypto CPU load, with high energy overhead.
+
+    \item \textit{FORTIS-ICS (Adaptive):} $9.72\,\text{ms}$ average latency and 14.1\% crypto CPU load under baseline conditions. That is a 35.3\% CPU reduction relative to fixed AES-256, and the system can still escalate instantly.
+
+\end{itemize}
+
+Table~\ref{tab:memory} reports the memory footprint on each target. The STM32 coprocessor uses $14.82\,\text{KB}$ of Flash (23.15\%) and $8.25\,\text{KB}$ of SRAM (41.25\%). That leaves $11.75\,\text{KB}$ (58.75\%) free for ring buffering and for scaling to more nodes.
+
+
+
+\begin{table}[t]
+
+\caption{Firmware Memory Footprints Across System Tiers}
+
+\label{tab:memory}
+
+\centering
+
+\footnotesize
+
+\setlength{\tabcolsep}{2.5pt}
+
+\renewcommand{\arraystretch}{0.92}
+
+\begin{tabular}{@{}lllll@{}}
+
+\toprule
+
+\textbf{Device (Target)} & \textbf{Flash Used} & \textbf{Flash \%} & \textbf{SRAM Used} & \textbf{SRAM \%} \\ \midrule
+
+STM32F103 (Coprocessor)  & 14.82 KB            & 23.15\%           & 8.25 KB            & 41.25\%          \\
+
+TM4C123G (Gateway)       & 28.45 KB            & 11.11\%           & 7.40 KB            & 23.12\%          \\
+
+ESP32 (Edge Node 1)      & 248.60 KB           & 6.07\%            & 22.45 KB           & 4.32\%           \\
+
+Arduino UNO (Edge Node 2)& 14.22 KB            & 44.43\%           & 1.12 KB            & 56.00\%          \\ \bottomrule
+
+\end{tabular}
+
+\end{table}
+
+
+
+\begin{figure}[t]
+
+\centering
+
+\includegraphics[width=\columnwidth]{figures/fig5_tamper_detection.png}
+
+\caption{Attack injection and threat score adaptation. Injected tamper attempts (packets 10--12) and replay attempts (packets 19--20) drive the threat score $\Theta$ to 98.0 and engage policy $P_4$. Once authentic packets arrive again, $\Theta$ decays toward baseline.}
+
+\label{fig:tamper_timeline}
+
+\end{figure}
+
+
+
+\begin{figure}[t]
+
+\centering
+
+\includegraphics[width=\columnwidth]{figures/fig6_confusion_matrix.png}
+
+\caption{Physical testbed confusion matrix over $N=3,000$ packet trials ($2,500$ authentic, $300$ tampered, and $200$ replayed): 100.0\% detection accuracy, zero false authorizations, and a ROC AUC of 1.000.}
+
+\label{fig:confusion_matrix}
+
+\end{figure}
+
+
+
+\section{Security Analysis and Attack Resilience}
+
+
+
+\subsection{Physical Testbed Attack Evaluation}
+
+Fig.~\ref{fig:tamper_timeline} shows how the coprocessor responded during the attack injection episodes:
+
+\begin{itemize}
+
+    \item \textit{Tamper Episodes (packets 10--12):} The forged sensor payloads caused an HMAC mismatch ($\Delta \neq 0$). The coprocessor discarded the frames, raised $\Theta \gets 98.0$, and engaged $P_4$.
+
+    \item \textit{Replay Episodes (packets 19--20):} Replayed frames carried valid historical tags but failed the freshness check ($k \le k_{last}$) and were rejected.
+
+    \item \textit{Autonomous Recovery:} When normal traffic resumed, $\Theta$ decayed back to baseline.
+
+\end{itemize}
+
+As Fig.~\ref{fig:confusion_matrix} shows, the coprocessor rejected every attack across all 3,000 trials (2,500 authentic, 300 tampered, 200 replayed), a 100\% true-positive rate with zero false authorizations.
+
+
+
+\subsection{Privilege Separation and Threat Isolation}
+
+In single-core architectures, a software fault on an edge node lets an adversary inject forged packets straight onto the plant fieldbus \cite{Francillon2012}. In FORTIS-ICS the gatekeeper coprocessor sits between the untrusted edge devices and the industrial gateway as an in-line protocol firewall. Even if an edge node's application firmware is compromised, the gatekeeper independently enforces frame syntax validation, constant-time HMAC authentication, rate limiting, and monotonic freshness checks, and it drops rogue packets before they reach the plant gateway. Session keys ($K_{enc}$) update deterministically across policies and epochs in line with NIST SP 800-57 \cite{Barker2020}. Rotating keys by epoch limits how much ciphertext is produced under any one key and prevents cross-epoch replay and keystream reuse, without public-key exchange on 8-bit nodes.
+
+
+
+\begin{table*}[t]
+
+\caption{Architectural Comparison: FORTIS-ICS vs. Alternative Embedded Security Paradigms}
+
+\label{tab:comparison}
+
+\centering
+
+\footnotesize
+
+\setlength{\tabcolsep}{4pt}
+
+\renewcommand{\arraystretch}{0.92}
+
+\begin{tabular}{@{}lllll@{}}
+
+\toprule
+
+\textbf{Security Metric / Feature} & \textbf{Single-MCU Baseline} & \textbf{Software Enclave (TrustZone)} & \textbf{Dedicated ASIC HSM} & \textbf{FORTIS-ICS (Proposed)} \\ \midrule
+
+Hardware Privilege Separation       & None (Shared Silicon)        & Logical Core Partition               & Separate Silicon Chip       & \textbf{Dedicated In-Line Gatekeeper} \\
+
+Susceptibility to Microarchitectural Leakage & High                & Moderate (Shared Cache/Timing)       & Low                         & \textbf{Negligible (Isolated Bus)} \\
+
+Dynamic Threat-Adaptive Policy      & Static / None                & Rare                                 & Fixed Profiles              & \textbf{Autonomous 4-Tier FSM} \\
+
+Independent Freshness Check         & Application Level Only       & Enclave Managed                      & Storage Only                & \textbf{Per-Node Monotonic Counter} \\
+
+Deterministic Key Derivation        & Static Pre-Shared Keys       & Key Vault Dependent                  & Key Storage Only            & \textbf{Epoch SHA-256 KDF + EtM} \\
+
+Retrofit Capability on Legacy Fieldbuses & High                    & Low (Requires ARMv8-M)               & Low (Custom PCB Required)   & \textbf{High (UART/RS-485)}    \\
+
+Cryptographic Pipeline Latency      & $1.5\,\text{ms}$             & $4.2\,\text{ms}$                     & $8.5\,\text{ms}$            & \textbf{$9.7\,\text{ms}$ (Total)} \\
+
+BOM Hardware Overhead Cost          & None (\$0)                   & Moderate (\$15--\$25 MCU)            & High (\$10--\$20 Module)    & \textbf{Low ($<\$3$ MCU)}      \\ \bottomrule
+
+\end{tabular}
+
+\end{table*}
+
+
+
+\subsection{Architectural Benchmark Comparison}
+
+Table~\ref{tab:comparison} compares FORTIS-ICS with conventional embedded security paradigms. A single-MCU design adds no hardware cost but offers no defense against memory compromise. ARM TrustZone isolates software environments on one die, yet remains open to shared-cache timing leaks. Dedicated ASIC HSMs add substantial cost per node. FORTIS-ICS provides hardware-level privilege separation, threat adaptability, and drop-in retrofit deployment at a minimal BOM cost ($<\$3$).
+
+
+
+\section{Industrial Deployment and Practical Limits}
+
+In field deployments, the UART interfaces map directly to RS-485 transceivers (such as the MAX485) for Modbus RTU fieldbuses up to 1,200 meters. The gatekeeper coprocessor works as an in-line bump-in-the-wire protocol firewall and validates frames before the transceivers drive the plant buses.
+
+
+
+Physical enclosure switches wired to the coprocessor tamper pin (PC13) trigger instant zeroization of the cryptographic keys when the chassis is breached. On scaling, the $11.75\,\text{KB}$ of free SRAM lets a single coprocessor keep independent state tables for up to 32 field nodes under round-robin scheduling, well within typical substation segment limits.
+
+
+
+\section{Conclusion}
+
+This paper presented FORTIS-ICS, an embedded security architecture built around a dedicated ARM Cortex-M3 in-line protocol gatekeeper and policy firewall. Because security enforcement is physically separated from edge sensing, false data injection and replay attacks are stopped before traffic reaches the plant gateway. The architecture combines constant-time HMAC authentication, monotonic freshness checking, dynamic threat scoring, deterministic epoch key derivation, and Encrypt-then-MAC transport. Physical testbed evaluation over 3,000 packet transmissions showed 100\% detection of false data injection and replay attacks with zero false authorizations, a predictable latency envelope ($9.58$--$10.37\,\text{ms}$), and modest memory overhead. Future work will look at CAN-FD bus transceivers and post-quantum cryptographic primitives.
+
+
+
+\section*{Acknowledgment}
+
+The authors thank the Department of Electronics and Communication Engineering, Amrita School of Engineering, Chennai, for providing laboratory facilities and embedded hardware instrumentation.
+
+
+
+\balance
+
+
+
+\begin{thebibliography}{99}
+
+\footnotesize
+
+\setlength{\itemsep}{0pt plus 0.2pt}
+
+\setlength{\parskip}{0pt}
+
+
+
+\bibitem{Atzori2010} L. Atzori, A. Iera, and G. Morabito, ``The Internet of Things: A survey,'' \textit{Comput. Netw.}, vol. 54, no. 15, pp. 2787--2805, 2010.
+
+
+
+\bibitem{Miorandi2012} D. Miorandi, S. Sicari, F. De Pellegrini, and I. Chlamtac, ``Internet of things: Vision, applications and research challenges,'' \textit{Ad Hoc Netw.}, vol. 10, no. 7, pp. 1497--1516, 2012.
+
+
+
+\bibitem{Sicari2015} S. Sicari, A. Rizzardi, L. A. Grieco, and A. Coen-Porisini, ``Security, privacy and trust in Internet of Things: The road ahead,'' \textit{Comput. Netw.}, vol. 76, pp. 146--164, 2015.
+
+
+
+\bibitem{Sridhar2012} S. Sridhar, A. Hahn, and M. Govindarasu, ``Cyber-physical system security for the electric power grid,'' \textit{Proc. IEEE}, vol. 100, no. 1, pp. 210--224, 2012.
+
+
+
+\bibitem{Cardenas2008} A. A. Cardenas, S. Amin, and S. Sastry, ``Research challenges for the security of control systems,'' in \textit{Proc. 3rd USENIX Conf. Hot Topics Secur. (HotSec)}, 2008, pp. 1--6.
+
+
+
+\bibitem{NIST80082} K. Stouffer, V. Pillitteri, S. Lightman, M. Abrams, and A. Hahn, ``Guide to industrial control systems (ICS) security,'' NIST Special Publication, SP 800-82 Rev. 2, 2015.
+
+
+
+\bibitem{Karnouskos2011} S. Karnouskos, ``Stuxnet worm impact on industrial cyber-physical system security,'' in \textit{Proc. 37th Annu. Conf. IEEE Ind. Electron. Soc. (IECON)}, 2011, pp. 4490--4494.
+
+
+
+\bibitem{Humayed2017} A. Humayed, J. Lin, F. Li, and B. Wang, ``Cyber-physical systems security: A survey,'' \textit{IEEE Internet Things J.}, vol. 4, no. 6, pp. 1802--1831, 2017.
+
+
+
+\bibitem{Liu2011} Y. Liu, P. Ning, and M. K. Reiter, ``False data injection attacks against state estimation in electric power grids,'' \textit{ACM Trans. Inf. Syst. Secur.}, vol. 14, no. 1, pp. 1--33, 2011.
+
+
+
+\bibitem{Pasqualetti2013} F. Pasqualetti, F. Dorfler, and F. Bullo, ``Attack detection and identification in cyber-physical systems,'' \textit{IEEE Trans. Autom. Control}, vol. 58, no. 11, pp. 2715--2729, 2013.
+
+
+
+\bibitem{Urbina2016} D. I. Urbina, J. A. Giraldo, A. A. Cardenas, N. O. Tippenhauer, J. Valente, M. Mustafa, R. G. Candell, and H. Sandberg, ``Limiting the impact of stealthy attacks on industrial control systems,'' in \textit{Proc. ACM SIGSAC Conf. Comput. Commun. Secur. (CCS)}, 2016, pp. 1092--1105.
+
+
+
+\bibitem{Neshenko2019} N. Neshenko, E. Bou-Harb, J. Crichigno, G. Kaddoum, and N. Ghani, ``Demystifying IoT security: An exhaustive survey on vulnerabilities, attacks, and countermeasure techniques,'' \textit{IEEE Commun. Surv. Tutorials}, vol. 21, no. 3, pp. 2102--2133, 2019.
+
+
+
+\bibitem{Sharma2018} V. Sharma, I. You, D. N. K. Jayakody, W. H. S. M. Gunathilaka, and F. Ahamed, ``Security requirements and challenges for IoT-enabled industrial environments,'' \textit{IEEE Commun. Mag.}, vol. 56, no. 11, pp. 120--127, 2018.
+
+
+
+\bibitem{FIPS197} National Institute of Standards and Technology (NIST), ``Advanced Encryption Standard (AES),'' Federal Information Processing Standards Publication (FIPS PUB 197), Nov. 2001.
+
+
+
+\bibitem{Krawczyk1997} H. Krawczyk, M. Bellare, and R. Canetti, ``HMAC: Keyed-hashing for message authentication,'' Internet Engineering Task Force (IETF), RFC 2104, Feb. 1997.
+
+
+
+\bibitem{IEC62443} International Electrotechnical Commission, ``Security for industrial automation and control systems - Part 4-2: Technical security requirements for IACS components,'' IEC Standard 62443-4-2, 2019.
+
+
+
+\bibitem{Stallings2017} W. Stallings, \textit{Cryptography and Network Security: Principles and Practice}, 7th ed. Boston, MA: Pearson, 2017.
+
+
+
+\bibitem{Francillon2012} A. Francillon, Q. Nguyen, G. Tsudik, and E. Wachsmann, ``SMART: Secure and minimal architecture for (establishing a dynamic) root of trust,'' in \textit{Proc. Netw. Distrib. Syst. Secur. Symp. (NDSS)}, 2012.
+
+
+
+\bibitem{Noorman2013} J. Noorman, P. Agten, W. Daniels, R. Strackx, A. Van Herrewege, C. Huygens, B. Preneel, I. Verbauwhede, and F. Piessens, ``Sancus: Low-cost trustworthy extensible networked devices with a zero-software trusted computing base,'' in \textit{Proc. 22nd USENIX Secur. Symp.}, 2013, pp. 479--494.
+
+
+
+\bibitem{Deogirikar2017} J. Deogirikar and A. Vidhate, ``Security attacks in IoT: A survey,'' in \textit{Proc. Int. Conf. I-SMAC (IoT in Social, Mobile, Analytics and Cloud)}, 2017, pp. 32--37.
+
+
+
+\bibitem{Barker2020} E. Barker, ``Recommendation for Key Management: Part 1---General,'' NIST Special Publication, SP 800-57 Part 1 Rev. 5, 2020.
+
+
+
+\bibitem{Thakor2021} V. A. Thakor, M. A. Razzaque, and M. R. A. Khandaker, ``Lightweight cryptography for Internet of Things: A survey,'' \textit{IEEE Access}, vol. 9, pp. 28166--28186, 2021.
+
+
+
+\bibitem{Lin2021} C. Lin, B. Yu, Y. Yang, H. Xu, Y. Zhao, and X. Deng, ``Adaptive security architecture for industrial IoT edge computing,'' \textit{IEEE Internet Things J.}, vol. 8, no. 18, pp. 14210--14223, 2021.
+
+
+
+\bibitem{Mosenia2016} A. Mosenia and N. K. Jha, ``A comprehensive study of security of internet-of-things,'' \textit{IEEE Trans. Emerg. Sel. Topics Circuits Syst.}, vol. 6, no. 4, pp. 528--540, 2016.
+
+
+
+\bibitem{Teixeira2015} A. Teixeira, I. Shames, H. Sandberg, and K. H. Johansson, ``A secure control framework for resource-limited adversaries,'' \textit{Automatica}, vol. 51, pp. 135--148, 2015.
+
+
+
+\bibitem{Giraldo2017} J. Giraldo, E. Sarkar, A. A. Cardenas, M. Maniatakos, and M. Kantarcioglu, ``Security and privacy in cyber-physical systems: A survey of surveys,'' \textit{IEEE Des. Test}, vol. 34, no. 4, pp. 7--17, 2017.
+
+
+
+\bibitem{Koeberl2014} P. Koeberl, S. Schulz, A.-R. Sadeghi, and V. Varadharajan, ``TrustLite: A hardware-enforced security architecture for tiny embedded devices,'' in \textit{Proc. 9th ACM Eur. Conf. Comput. Syst. (EuroSys)}, 2014, pp. 1--14.
+
+
+
+\bibitem{Eldefrawy2012} K. Eldefrawy, G. Tsudik, A. Francillon, and D. Perito, ``SMAN: Secure and minimal architecture for network-isolated devices,'' in \textit{Proc. Conf. RFID Secur. (RFIDSec)}, 2012, pp. 1--15.
+
+
+
+\bibitem{Wolf2004} M. Wolf, A. Weimerskirch, and C. Paar, ``Security in automotive bus systems,'' in \textit{Proc. Workshop Embed. Secur. Cars (ESCAR)}, 2004, pp. 1--12.
+
+
+
+\bibitem{DiPietro2014} R. Di Pietro, S. Guarino, N. V. Verde, and J. Domingo-Ferrer, ``Security in wireless sensor networks: An overview,'' \textit{Comput. Commun.}, vol. 37, pp. 1--14, 2014.
+
+
+
+\bibitem{Fritz2018} M. Fritz, C. Brenner, and K. Posch, ``Lightweight hardware-assisted security for industrial edge devices,'' \textit{IEEE Trans. Ind. Inform.}, vol. 14, no. 8, pp. 3678--3688, 2018.
+
+
+
+\bibitem{Regenscheid2018} A. Regenscheid, ``Platform firmware resiliency guidelines,'' NIST Special Publication, SP 800-193, May 2018.
+
+
+
+\bibitem{Dinu2015} D. Dinu, P. Le Corre, R. Xu, and B. Preneel, ``FELICS - Fair evaluation of lightweight cryptographic systems,'' in \textit{Proc. Workshop Lightweight Cryptogr. Secur. Privacy (LightSec)}, 2015, pp. 1--16.
+
+
+
+\bibitem{Dworkin2001} M. Dworkin, ``Recommendation for block cipher modes of operation: Methods and techniques,'' NIST Special Publication, SP 800-38A, 2001.
+
+
+
+\bibitem{Barker2019} E. Barker and A. Roginsky, ``Transitioning the use of cryptographic algorithms and key lengths,'' NIST Special Publication, SP 800-131A Rev. 2, 2019.
+
+
+
+\bibitem{ST_STM32F1} STMicroelectronics, ``STM32F103x8, STM32F103xB Medium-density performance line ARM-based 32-bit MCU Datasheet,'' DocID 13587 Rev. 17, 2015.
+
+
+
+\bibitem{Texas_TM4C} Texas Instruments Inc., ``Tiva C Series TM4C123GH6PM Microcontroller Data Sheet,'' Publication DS-TM4C123GH6PM-15842.2741, 2014.
+
+
+
+\bibitem{ARM_mbedTLS} Arm Limited, ``Mbed TLS: An open source, portable, easy to use, readable and flexible SSL library,'' Reference Manual, v2.28.0, 2021.
+
+
+
+\bibitem{Daemen2002} J. Daemen and V. Rijmen, \textit{The Design of Advanced Encryption Standard (AES)}. Secaucus, NJ: Springer-Verlag, 2002.
+
+
+
+\end{thebibliography}
+
+
+
+\end{document}
