@@ -25,11 +25,13 @@
 ├── arduino_extracted/            # Arduino UNO / Edge node sketches
 ├── backend/                      # Python SCADA telemetry backend
 ├── frontend/                     # React + Vite SCADA monitoring dashboard
-├── paper/                        # EAI Endorsed Transactions on Security and Safety manuscript (LaTeX, BibTeX, figures)
+├── paper/                        # EAI Endorsed Transactions on Industrial Networks and Intelligent Systems manuscript (LaTeX, BibTeX, figures)
+├── sandbox_test/                 # Hardware-emulated sandbox & adversarial fuzzing test suite
+└── HARDWARE_TESTING_AND_PQC_NOTES.md # PQC integration & physical hardware testing workflow notes
 ```
 
 ---
 
 ## Research Manuscript
 
-- **EAI Endorsed Transactions on Security and Safety:** [`paper/fortis_ics_eai_sesa.tex`](paper/fortis_ics_eai_sesa.tex)
+- **EAI Endorsed Transactions on Industrial Networks and Intelligent Systems:** [`paper/fortis_ics_eai_inis.tex`](paper/fortis_ics_eai_inis.tex)

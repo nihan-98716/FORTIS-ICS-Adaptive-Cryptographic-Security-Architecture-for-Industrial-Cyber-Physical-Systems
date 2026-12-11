@@ -457,6 +457,27 @@ int main(void)
     receivedPackets = BKP_ReadSequence();
     IWDG_Init();
 
+    /* Enable DWT Cycle Counter for WCET profiling */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CYCCNT = 0;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+#ifdef ENABLE_PRODUCTION_RDP
+    /* Lock internal Flash against JTAG/SWD readout in production */
+    FLASH_OBProgramInitTypeDef obConfig;
+    HAL_FLASHEx_OBGetConfig(&obConfig);
+    if (obConfig.RDPLevel == OB_RDP_LEVEL_0) {
+        HAL_FLASH_Unlock();
+        HAL_FLASH_OB_Unlock();
+        obConfig.OptionType = OPTIONBYTE_RDP;
+        obConfig.RDPLevel = OB_RDP_LEVEL_1;
+        HAL_FLASHEx_OBProgram(&obConfig);
+        HAL_FLASH_OB_Launch();
+        HAL_FLASH_OB_Lock();
+        HAL_FLASH_Lock();
+    }
+#endif
+
     const char startupMessage[] =
         "\r\n"
         "================================================\r\n"
@@ -502,7 +523,23 @@ int main(void)
                 rxBuffer,
                 sizeof(rxBuffer)))
         {
-            ProcessVerifyFrame(rxBuffer);
+            /* Token-bucket DoS rate limiter: max 50 frames/sec, burst 10 */
+            static uint32_t tb_tokens = 10U;
+            static uint32_t tb_last_ms = 0U;
+            uint32_t now_ms = HAL_GetTick();
+            uint32_t elapsed_ms = now_ms - tb_last_ms;
+            if (elapsed_ms >= 20U) {
+                uint32_t add = elapsed_ms / 20U;
+                tb_tokens = (tb_tokens + add > 10U) ? 10U : (tb_tokens + add);
+                tb_last_ms = now_ms;
+            }
+            if (tb_tokens > 0U) {
+                tb_tokens--;
+                uint32_t cyc_start = DWT->CYCCNT;
+                ProcessVerifyFrame(rxBuffer);
+                uint32_t cyc_elapsed = DWT->CYCCNT - cyc_start;
+                (void)cyc_elapsed; /* Available for WCET telemetry */
+            }
             lastHeartbeatTick = HAL_GetTick();
         }
         else if ((HAL_GetTick() - lastHeartbeatTick) >= 2000U)

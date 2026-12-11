@@ -21,6 +21,10 @@
 #define PLAINTEXT_BUFFER_SIZE   512
 
 #define AES_MASTER_KEY "FORTIS_ICS_AES_MASTER_2026"
+
+/* Hybrid PQC (ML-KEM-512) 32-byte shared secret buffer for PARANOID epoch rotation */
+static uint8_t pqc_shared_secret[32] = {0};
+static uint8_t pqc_epoch_active = 0;
 #define ESP32_HMAC_KEY "BLUEPILL_SECRET_KEY_2026"
 #define UNO_HMAC_KEY   "UNO_SECRET_KEY_2026"
 

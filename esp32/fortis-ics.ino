@@ -34,6 +34,10 @@ HardwareSerial SecuritySerial(2);
 const char *HMAC_KEY = "BLUEPILL_SECRET_KEY_2026";
 const char *AES_MASTER_KEY = "FORTIS_ICS_AES_MASTER_2026";
 
+/* Hybrid PQC (ML-KEM-512) 32-byte shared secret buffer for PARANOID epoch rotation */
+static uint8_t pqc_shared_secret[32] = {0};
+static bool pqc_epoch_active = false;
+
 
 // ============================================================
 // GLOBAL VARIABLES
